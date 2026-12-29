@@ -34,6 +34,7 @@ input[type=range]{flex:1;accent-color:#fff}
   <div class="row">
     <button id="start">Start camera</button>
     <button id="flip">Switch camera</button>
+    <button id="lock">Lock</button>
     <button id="snap">Take photo</button>
   </div>
 </div>
@@ -105,7 +106,42 @@ $('start').onclick=async()=>{
     if(!running){running=true;loop()}
   }catch(e){msg.textContent='Could not start. Allow camera access, open the https link and check your internet. ('+e.message+')'}
 };
-$('flip').onclick=async()=>{facing=facing==='user'?'environment':'user';if(stream)try{await openCamera()}catch(e){msg.textContent=e.message}};
+$('flip').onclick=async()=>{unlock();facing=facing==='user'?'environment':'user';if(stream)try{await openCamera()}catch(e){msg.textContent=e.message}};
+
+// Gyro lock
+let device=null,lock=null;
+addEventListener('deviceorientation',e=>{if(e.alpha!==null)device=e});
+function gyro(){
+  const d=THREE.MathUtils.degToRad, angle=screen.orientation?.angle??window.orientation??0;
+  const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(d(device.beta),d(device.alpha),d(-device.gamma),'YXZ'));
+  q.multiply(new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2));
+  return q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),d(-angle)));
+}
+function unlock(){lock=null;smooth=null;$('lock').textContent='Lock'}
+$('lock').onclick=async()=>{
+  if(lock)return unlock();
+  try{
+    if(window.DeviceOrientationEvent?.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')
+      return msg.textContent='Allow motion access to use Lock.';
+  }catch(e){return msg.textContent='Motion access failed: '+e.message}
+  setTimeout(()=>{
+    if(!smooth)return msg.textContent='Show your hand first, then tap Lock.';
+    if(!device)return msg.textContent='No gyro data from this phone or browser.';
+    lock={g:gyro(),c:smooth.c.clone(),q:smooth.q.clone()};$('lock').textContent='Unlock';
+  },300);
+};
+function drawLocked(W){
+  const delta=gyro().invert().multiply(lock.g);
+  if(facing==='user'){delta.x*=-1;delta.z*=-1}
+  const f=W*.8; // approximate camera focal length in pixels
+  const p=new THREE.Vector3(lock.c.x,lock.c.y,-f).applyQuaternion(delta);
+  band.visible=p.z<0;
+  if(band.visible)band.position.set(p.x*f/-p.z,p.y*f/-p.z,lock.c.z);
+  band.quaternion.copy(delta).multiply(lock.q);
+  body.rotation.y=+$('turn').value;
+  msg.textContent='Locked. Tilt or turn your phone.';
+  renderer.render(scene,cam);
+}
 
 function loop(){
   requestAnimationFrame(loop);
@@ -113,6 +149,7 @@ function loop(){
   if(renderer.domElement.width!==W||renderer.domElement.height!==H){
     renderer.setSize(W,H,false);cam.left=-W/2;cam.right=W/2;cam.top=H/2;cam.bottom=-H/2;cam.updateProjectionMatrix();
   }
+  if(lock)return drawLocked(W);
   const lm=tracker.detectForVideo(v,performance.now()).landmarks[0];
   if(lm){
     lost=0;
